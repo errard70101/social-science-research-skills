@@ -13,7 +13,7 @@ Portable Agent Skills for repeatable social science research workflows.
 ## Install
 
 ```bash
-git clone https://github.com/linshih-yang/social-science-research-skills.git
+git clone https://github.com/errard70101/social-science-research-skills.git
 cd social-science-research-skills
 python scripts/install.py --all
 ```
