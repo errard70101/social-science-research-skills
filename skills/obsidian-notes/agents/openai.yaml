@@ -1,0 +1,4 @@
+interface:
+  display_name: "Obsidian Notes"
+  short_description: "Write notes into the Obsidian vault, not the repo"
+  default_prompt: "Use $obsidian-notes to record this as a note in my Obsidian vault, following the vault's note policy."

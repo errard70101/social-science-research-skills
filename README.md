@@ -187,6 +187,22 @@ Runtime dependencies:
 python -m pip install "httpx>=0.27" "keyring>=25.0" "pymupdf>=1.24"
 ```
 
+### `obsidian-notes`
+
+Makes agents write notes into the user's Obsidian vault instead of saving
+Markdown files in the working repository. A shell script (macOS, Linux) and a
+PowerShell script (Windows) locate the vault through `OBSIDIAN_VAULT`,
+Obsidian's own vault registry, or the official Obsidian CLI, so the vault can
+sit at a different path on each computer. Note types, destination folders,
+templates, and whether to confirm before writing come from a policy file kept
+inside the vault, which the user can edit at any time. The skill creates new
+notes without overwriting existing files, changes an existing note only after
+confirmation, and stops instead of writing to the repository when the vault
+cannot be found or written. See
+`skills/obsidian-notes/references/setup.md` for per-machine setup.
+
+No runtime dependencies.
+
 ### `implement-review-fix-workflow`
 
 An Agentic CI/CD engine that runs a non-interactive implementation and review loop. It coordinates a maker (implementer) and a checker (reviewer) to autonomously develop, refine, and verify repository skills or tasks until they pass review.
