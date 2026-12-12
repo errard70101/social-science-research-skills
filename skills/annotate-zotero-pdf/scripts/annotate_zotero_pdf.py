@@ -417,16 +417,7 @@ class AnnotateZotero(_manager.ManageZotero):
         super().__init__(**kwargs)
 
     def _planning_context(self) -> dict[str, object]:
-        response = self._request("GET", "")
-        server_id = response.headers.get("Zotero-Server-ID", "").strip()
-        return {
-            "api_backend": "local",
-            "server_id": server_id or None,
-            "local_api_write_supported": bool(server_id),
-            "application_mode": (
-                "local_api" if server_id else "manual_zotero_desktop"
-            ),
-        }
+        return self.planning_context()
 
     def _attachment_snapshot(
         self,
@@ -625,11 +616,11 @@ class AnnotateZotero(_manager.ManageZotero):
 
     def _assert_unchanged(self, plan: dict[str, object]) -> None:
         expected_version = int(plan["expected_library_version"])
-        context = self._planning_context()
-        if context.get("server_id") != plan.get("server_id"):
+        if self._read_local_server_id() != plan.get("server_id"):
             raise PlanDriftError(
                 "The plan belongs to a different Zotero database instance"
             )
+        self._validate_local_library_context(plan)
         existing, current_version = self._all_annotations()
         if current_version != expected_version:
             raise PlanDriftError("The Zotero library version changed after planning")
@@ -834,7 +825,7 @@ class AnnotateZotero(_manager.ManageZotero):
             raise VerificationError(
                 "Created Zotero annotation verification did not match the plan"
             )
-        return {
+        receipt: dict[str, object] = {
             "schema_version": PLAN_SCHEMA_VERSION,
             "plan_id": plan_id,
             "action": "create_pdf_annotations",
@@ -843,6 +834,9 @@ class AnnotateZotero(_manager.ManageZotero):
             "verified": True,
             "created_annotations": created,
         }
+        if plan.get("library") is not None:
+            receipt["library"] = plan["library"]
+        return receipt
 
 
 def _load_json(path: Path, *, expected: type) -> object:
@@ -861,9 +855,17 @@ def build_parser() -> argparse.ArgumentParser:
     subparsers = parser.add_subparsers(dest="command", required=True)
     plan = subparsers.add_parser("plan", help="Create a GET-only batch plan")
     plan.add_argument("manifest", type=Path)
+    plan.add_argument(
+        "--group",
+        help="Optional group ID or unambiguous group name",
+    )
     plan.add_argument("--output", type=Path, required=True)
     apply = subparsers.add_parser("apply", help="Apply one approved batch plan")
     apply.add_argument("plan", type=Path)
+    apply.add_argument(
+        "--group",
+        help="Optional group ID or unambiguous group name",
+    )
     apply.add_argument("--approve", required=True)
     apply.add_argument("--receipt", type=Path, required=True)
     return parser
@@ -875,7 +877,7 @@ def main(argv: list[str] | None = None) -> int:
     output = args.output if args.command == "plan" else args.receipt
     try:
         _manager.ensure_output_available(output)
-        with AnnotateZotero() as client:
+        with AnnotateZotero(group=getattr(args, "group", None)) as client:
             if args.command == "plan":
                 manifest = _load_json(args.manifest, expected=list)
                 result = client.plan_manifest(manifest)

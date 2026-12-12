@@ -1,6 +1,6 @@
 ---
 name: query-zotero-library
-description: Retrieve and synthesize evidence from the user's own Zotero library through read-only requests to Zotero's official Local API. Use when asked to find, compare, summarize, or answer research questions from papers and PDFs the user has collected in Zotero, especially while working inside a research repository. Supports optional collection hints and relevant-page extraction without Web API keys, third-party MCP servers, library writes, or vector indexing.
+description: Retrieve and synthesize evidence from the user's own Zotero personal or group libraries through read-only requests to Zotero's official Local API. Use when asked to find, compare, summarize, or answer research questions from papers and PDFs the user has collected in Zotero, especially while working inside a research repository. Supports optional group and collection hints and relevant-page extraction without Web API keys, third-party MCP servers, library writes, or vector indexing.
 metadata:
   capabilities: [zotero-read]
 ---
@@ -26,14 +26,17 @@ Before running a bundled script, locate this skill directory and assign its abso
    python "$SKILL_DIR/scripts/zotero_library.py" check
    ```
 
-4. List collections when the user wants to discover or disambiguate search
-   scopes:
+4. List groups or collections when the user wants to discover or disambiguate
+   search scopes:
 
    ```bash
+   python "$SKILL_DIR/scripts/zotero_library.py" groups
    python "$SKILL_DIR/scripts/zotero_library.py" collections
+   python "$SKILL_DIR/scripts/zotero_library.py" collections --group "Fajrin"
    ```
 
-   Use the returned path or key. Do not write an ad hoc API client.
+   Use the returned group ID/name, collection path, or key. Do not write an ad
+   hoc API client.
 5. Search with two to four short phrases when the first query is broad. Zotero
    quick search treats each `q` value as a phrase; the helper requests
    `qmode=everything` so Zotero can use its local full-text index.
@@ -45,18 +48,25 @@ Before running a bundled script, locate this skill directory and assign its abso
      "bandwidth selection" --limit 10
    ```
 
-   Narrow to a collection only when the user specifies one or project
-   instructions provide an optional hint:
+   Narrow to a collection or a group library (with `--group <id_or_name>`) only
+   when the user specifies one or project instructions provide an optional hint:
 
    ```bash
    python "$SKILL_DIR/scripts/zotero_library.py" search \
      "bandwidth selection" \
      --collection "2JY7DCQX" \
      --limit 10
+   python "$SKILL_DIR/scripts/zotero_library.py" search \
+     "nonlinearities" \
+     --group "Fajrin" \
+     --collection "Panel-VAR" \
+     --limit 10
    ```
 
    `--collection` accepts an exact collection key, an exact nested path, or an
-   unambiguous bare name.
+   unambiguous bare name. `--group` accepts a numeric group ID or an
+   unambiguous case-insensitive group name; pass `--group` to `annotations` and
+   `link` as well when working with a group library item.
 6. Review metadata and attachment availability before reading. Prefer three to
    five high-relevance papers; expand only when the evidence is inadequate.
    Check `total_results` and `truncated` in each response. A truncated result is

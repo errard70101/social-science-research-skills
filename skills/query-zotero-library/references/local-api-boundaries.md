@@ -15,9 +15,10 @@ Advanced preference allowing local applications to communicate with Zotero.
 It does not require authentication, works offline, and must not be exposed
 beyond the loopback interface.
 
-The helper intentionally supports only the personal library through user ID
-`0`. It never sends a non-GET request, authentication header, or API key. It
-accepts only HTTP loopback base URLs on Zotero's standard port `23119`, without
+The helper queries the personal library (`users/0`) by default and supports
+local group libraries (`groups/{group_id}`) when `--group` is specified. It
+never sends a non-GET request, authentication header, or API key. It accepts
+only HTTP loopback base URLs on Zotero's standard port `23119`, without
 credentials, query parameters, or fragments.
 
 ## Endpoints used
@@ -25,13 +26,14 @@ credentials, query parameters, or fragments.
 | Purpose | Endpoint |
 | --- | --- |
 | Connection check | `/api/` |
-| Collection discovery | `/api/users/0/collections` |
-| Whole-library search | `/api/users/0/items/top` |
-| Collection search | `/api/users/0/collections/{key}/items/top` |
-| Item metadata | `/api/users/0/items/{key}` |
-| Child attachments and notes | `/api/users/0/items/{key}/children` |
-| PDF annotations | `/api/users/0/items?itemType=annotation` |
-| Local attachment URL | `/api/users/0/items/{key}/file/view/url` |
+| Group discovery | `/api/users/0/groups` |
+| Collection discovery | `/api/users/0/collections` or `/api/groups/{group_id}/collections` |
+| Whole-library / group search | `/api/users/0/items/top` or `/api/groups/{group_id}/items/top` |
+| Collection search | `/api/users/0/collections/{key}/items/top` or `/api/groups/{group_id}/collections/{key}/items/top` |
+| Item metadata | `/api/users/0/items/{key}` or `/api/groups/{group_id}/items/{key}` |
+| Child attachments and notes | `/api/users/0/items/{key}/children` or `/api/groups/{group_id}/items/{key}/children` |
+| PDF annotations | `/api/users/0/items?itemType=annotation` or `/api/groups/{group_id}/items?itemType=annotation` |
+| Local attachment URL | `/api/users/0/items/{key}/file/view/url` or `/api/groups/{group_id}/items/{key}/file/view/url` |
 
 Search calls set `qmode=everything`. This lets Zotero use indexed full text, but
 the `q` parameter is phrase-oriented. Prefer several short, meaningful queries

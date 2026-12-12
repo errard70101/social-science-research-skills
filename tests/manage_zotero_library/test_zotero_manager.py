@@ -2375,3 +2375,128 @@ def test_inspect_item_plan_state_reports_applied_without_writing(manager_module)
         "verified": True,
     }
     assert {request.method for request in requests} == {"GET"}
+
+
+def test_group_plan_and_apply_items_binds_and_verifies_group_library(
+    manager_module,
+):
+    requests: list[httpx.Request] = []
+    updated = False
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        nonlocal updated
+        requests.append(request)
+        if request.url.path == "/api/":
+            return root_response()
+        if request.url.path == "/api/users/0/groups":
+            return httpx.Response(
+                200,
+                json=[
+                    {
+                        "id": 6719350,
+                        "data": {"id": 6719350, "name": "Fajrin"},
+                    }
+                ],
+            )
+        if request.url.path == "/api/groups/6719350/collections":
+            return httpx.Response(
+                200,
+                json=[collection("34BBLSKF", version=3, name="Panel-VAR")],
+                headers={"Total-Results": "1", "Last-Modified-Version": "15"},
+            )
+        if request.url.path == "/api/groups/6719350/items/9RBNG3UV":
+            return httpx.Response(
+                200,
+                json=item(
+                    "9RBNG3UV",
+                    version=8 if not updated else 9,
+                    title="Group Paper",
+                    tags=[{"tag": "nonlinear"}] if updated else [],
+                    collections=["34BBLSKF"] if updated else [],
+                ),
+            )
+        if request.url.path == "/api/local/authorize":
+            return httpx.Response(200, json={"key": "ONE-TIME-KEY"})
+        if request.url.path == "/api/groups/6719350/items":
+            assert request.method == "POST"
+            updated = True
+            return httpx.Response(
+                200,
+                json={"successful": {"0": "9RBNG3UV"}, "failed": {}},
+            )
+        raise AssertionError(f"Unexpected request: {request.method} {request.url}")
+
+    transport = httpx.MockTransport(handler)
+    with manager_module.ManageZotero(
+        group="fajrin",
+        transport=transport,
+    ) as planner:
+        plan = planner.plan_items(
+            ["9RBNG3UV"],
+            add_tags=["nonlinear"],
+            add_collections=["Panel-VAR"],
+        )
+
+    assert plan["library"] == {
+        "type": "group",
+        "id": 6719350,
+        "name": "Fajrin",
+    }
+
+    with manager_module.ManageZotero(transport=transport) as applier:
+        receipt = applier.apply_plan(plan, approval=plan["plan_id"])
+
+    assert receipt["verified"] is True
+    assert receipt["library"] == {
+        "type": "group",
+        "id": 6719350,
+        "name": "Fajrin",
+    }
+
+
+def test_group_drift_and_web_group_rejection(manager_module):
+    with pytest.raises(ValueError, match="Local API"):
+        manager_module.ManageZotero(
+            backend="web",
+            group="Fajrin",
+            credential_store=FakeCredentialStore(),
+        )
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/api/":
+            return root_response()
+        if request.url.path == "/api/users/0/groups":
+            return httpx.Response(
+                200,
+                json=[
+                    {
+                        "id": 6721490,
+                        "data": {
+                            "id": 6721490,
+                            "name": "Business-Cycle-Accounting",
+                        },
+                    }
+                ],
+            )
+        raise AssertionError(f"Unexpected request: {request.method} {request.url}")
+
+    plan = manager_module.sign_plan(
+        {
+            "schema_version": 1,
+            "action": "update_items",
+            "api_backend": "local",
+            "server_id": "SERVER-ONE",
+            "local_api_write_supported": True,
+            "application_mode": "local_api",
+            "library": {"type": "group", "id": 6719350, "name": "Fajrin"},
+            "changes": [],
+        }
+    )
+    with (
+        manager_module.ManageZotero(
+            group="Business-Cycle-Accounting",
+            transport=httpx.MockTransport(handler),
+        ) as client,
+        pytest.raises(manager_module.PlanDriftError, match="group library"),
+    ):
+        client.apply_plan(plan, approval=plan["plan_id"])

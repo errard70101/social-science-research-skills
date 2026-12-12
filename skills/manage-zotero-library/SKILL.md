@@ -1,6 +1,6 @@
 ---
 name: manage-zotero-library
-description: "Safely organize a user's personal Zotero library with reviewable plans and approved tag, collection-membership, and collection changes. Uses the Local API by default, with an opt-in official Zotero Web API backend whose key stays in a recognized OS credential store. On GET-only Local API versions, require manual Zotero Desktop application. Also use for Desktop-first PDF import guidance. Supports exact approval, version checks, delete confirmation, verification, and receipts. Never deletes Zotero items or attachments."
+description: "Safely organize a user's personal or Local API group Zotero library with reviewable plans and approved tag, collection-membership, and collection changes. Uses the Local API by default, with an opt-in official Zotero Web API backend whose key stays in a recognized OS credential store. On GET-only Local API versions, require manual Zotero Desktop application. Also use for Desktop-first PDF import guidance. Supports exact approval, version checks, delete confirmation, verification, and receipts. Never deletes Zotero items or attachments."
 metadata:
   requires: [zotero-read]
 ---
@@ -21,8 +21,8 @@ assign its absolute path to `SKILL_DIR`.
 
 Supported:
 
-- Add or remove tags on top-level bibliographic items.
-- Add or remove those items from collections.
+- Add or remove tags on top-level bibliographic items (in the personal library or a Local API group library via `--group <id_or_name>`).
+- Add or remove those items from collections (including group collections via `--group <id_or_name>` on the Local API).
 - Plan different tag and collection changes per item from a reviewed manifest.
 - Create a collection.
 - Rename or move a collection.

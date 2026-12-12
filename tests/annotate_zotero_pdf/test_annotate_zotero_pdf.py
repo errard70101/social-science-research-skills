@@ -683,3 +683,90 @@ def test_readback_mismatch_fails_verification(annotation_module, sample_pdf):
         pytest.raises(annotation_module.VerificationError, match="verification"),
     ):
         client.apply_plan(plan, approval=plan["plan_id"])
+
+
+def test_group_plan_and_apply_pdf_annotations_binds_and_verifies_group_library(
+    annotation_module,
+    sample_pdf,
+):
+    requests: list[httpx.Request] = []
+    created_record: dict[str, object] | None = None
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        requests.append(request)
+        if request.url.path == "/api/":
+            return root_response()
+        if request.url.path == "/api/users/0/groups":
+            return httpx.Response(
+                200,
+                json=[
+                    {
+                        "id": 6719350,
+                        "data": {"id": 6719350, "name": "Fajrin"},
+                    }
+                ],
+            )
+        if request.url.path == "/api/groups/6719350/items/ATTACH23":
+            return httpx.Response(
+                200,
+                json=attachment_record(),
+                headers={"Last-Modified-Version": "10"},
+            )
+        if request.url.path == (
+            "/api/groups/6719350/items/ATTACH23/file/view/url"
+        ):
+            return httpx.Response(200, text=sample_pdf.as_uri())
+        if request.method == "GET" and request.url.path == (
+            "/api/groups/6719350/items"
+        ):
+            return httpx.Response(
+                200,
+                json=[],
+                headers={"Last-Modified-Version": "10", "Total-Results": "0"},
+            )
+        if request.url.path == "/api/local/authorize":
+            return httpx.Response(
+                200,
+                json={"key": "LOCAL-SECRET", "remember": False},
+            )
+        if request.method == "POST" and request.url.path == (
+            "/api/groups/6719350/items"
+        ):
+            return httpx.Response(
+                200,
+                json={"successful": {"0": "ANNOT234"}, "unchanged": {}, "failed": {}},
+            )
+        if request.url.path == "/api/groups/6719350/items/ANNOT234":
+            assert created_record is not None
+            return httpx.Response(200, json=created_record)
+        raise AssertionError(f"Unexpected request: {request.method} {request.url}")
+
+    transport = httpx.MockTransport(handler)
+    with annotation_module.AnnotateZotero(
+        group="fajrin",
+        transport=transport,
+    ) as planner:
+        plan = planner.plan_manifest([manifest_entry()])
+
+    assert plan["library"] == {
+        "type": "group",
+        "id": 6719350,
+        "name": "Fajrin",
+    }
+    created_record = annotation_record(plan["annotations"][0])
+
+    with annotation_module.AnnotateZotero(transport=transport) as applier:
+        receipt = applier.apply_plan(plan, approval=plan["plan_id"])
+
+    assert receipt["verified"] is True
+    assert receipt["library"] == {
+        "type": "group",
+        "id": 6719350,
+        "name": "Fajrin",
+    }
+
+    parser = annotation_module.build_parser()
+    parsed = parser.parse_args(
+        ["plan", "manifest.json", "--group", "Fajrin", "--output", "plan.json"]
+    )
+    assert parsed.group == "Fajrin"

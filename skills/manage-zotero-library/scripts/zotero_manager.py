@@ -398,6 +398,7 @@ class ManageZotero:
         backend: str = "local",
         base_url: str | None = None,
         web_profile: str = "default",
+        group: str | int | None = None,
         timeout: float = 15.0,
         transport: httpx.BaseTransport | None = None,
         credential_store: CredentialStore | None | object = AUTO_CREDENTIAL_STORE,
@@ -405,6 +406,18 @@ class ManageZotero:
         if backend not in {"local", "web"}:
             raise ValueError("Zotero API backend must be 'local' or 'web'")
         self.backend = backend
+        if group is not None and backend != "local":
+            raise ValueError(
+                "Zotero group libraries are supported only on the Local API backend"
+            )
+        if group is None:
+            self.group: str | None = None
+        else:
+            normalized_group = str(group).strip()
+            if not normalized_group:
+                raise ValueError("Group identifier cannot be empty")
+            self.group = normalized_group
+        self._group_library: dict[str, object] | None = None
         if backend == "local":
             self.base_url = validate_local_api_base(base_url or LOCAL_API_BASE)
         else:
@@ -478,6 +491,62 @@ class ManageZotero:
         response = self._request("GET", path)
         return _response_json(response, path)
 
+    def _read_local_server_id(self) -> str | None:
+        response = self._request("GET", "")
+        return response.headers.get("Zotero-Server-ID", "").strip() or None
+
+    def _resolve_group(self, requested: str | int) -> dict[str, object]:
+        raw = str(requested).strip()
+        if not raw:
+            raise ValueError("Group identifier cannot be empty")
+        payload = self._get_json("users/0/groups")
+        if not isinstance(payload, list):
+            raise ZoteroManagementError("Zotero API returned malformed groups")
+        summaries: list[dict[str, object]] = []
+        for entry in payload:
+            if not isinstance(entry, dict):
+                continue
+            data = entry.get("data")
+            if not isinstance(data, dict):
+                data = {}
+            group_id = entry.get("id", data.get("id"))
+            name = str(data.get("name") or "").strip()
+            if (
+                not isinstance(group_id, bool)
+                and isinstance(group_id, int)
+                and group_id > 0
+                and name
+            ):
+                summaries.append(
+                    {"type": "group", "id": group_id, "name": name}
+                )
+        if raw.isdecimal():
+            target_id = int(raw)
+            for summary in summaries:
+                if summary["id"] == target_id:
+                    return summary
+        matched = [
+            summary
+            for summary in summaries
+            if str(summary["name"]).casefold() == raw.casefold()
+        ]
+        if len(matched) == 1:
+            return matched[0]
+        if len(matched) > 1:
+            ids = ", ".join(str(item["id"]) for item in matched)
+            raise ValueError(
+                f"Zotero group name is ambiguous: {raw}. Use group ID: {ids}"
+            )
+        raise ValueError(f"Zotero group was not found: {raw}")
+
+    def _ensure_group_library(self) -> dict[str, object] | None:
+        if self._group_library is not None:
+            return self._group_library
+        if self.group is None:
+            return None
+        self._group_library = self._resolve_group(self.group)
+        return self._group_library
+
     def planning_context(self) -> dict[str, object]:
         """Describe whether the running Zotero can apply a generated plan."""
         if self.backend == "web":
@@ -488,25 +557,27 @@ class ManageZotero:
                 "library": {"type": "user", "id": identity["user_id"]},
                 "web_profile": self.web_profile,
             }
-        response = self._request("GET", "")
-        server_id = response.headers.get("Zotero-Server-ID", "").strip()
+        server_id = self._read_local_server_id()
         write_supported = bool(server_id)
-        return {
+        context: dict[str, object] = {
             "api_backend": "local",
-            "server_id": server_id or None,
+            "server_id": server_id,
             "local_api_write_supported": write_supported,
             "application_mode": (
                 "local_api" if write_supported else "manual_zotero_desktop"
             ),
         }
+        group_library = self._ensure_group_library()
+        if group_library is not None:
+            context["library"] = group_library
+        return context
 
     def server_id(self) -> str:
         if self.backend != "local":
             raise ZoteroManagementError(
                 "Zotero-Server-ID applies only to the Local API backend"
             )
-        context = self.planning_context()
-        server_id = context["server_id"]
+        server_id = self._read_local_server_id()
         if not isinstance(server_id, str):
             raise ZoteroManagementError(
                 "This Zotero version exposes a GET-only Local API and does not "
@@ -583,6 +654,9 @@ class ManageZotero:
         if self.backend == "web":
             user_id = self._ensure_web_identity()["user_id"]
             return f"users/{user_id}/{path.lstrip('/')}"
+        group_library = self._ensure_group_library()
+        if group_library is not None:
+            return f"groups/{group_library['id']}/{path.lstrip('/')}"
         return f"users/0/{path.lstrip('/')}"
 
     def _get_item(self, key: str) -> dict[str, object]:
@@ -1430,6 +1504,8 @@ class ManageZotero:
                     "web_profile": self.web_profile,
                 }
             )
+        elif plan.get("library") is not None:
+            receipt["library"] = plan["library"]
         return receipt
 
     def inspect_plan_state(self, plan: dict[str, object]) -> dict[str, object]:
@@ -1458,14 +1534,15 @@ class ManageZotero:
                     "The plan belongs to a different Zotero personal library"
                 )
         else:
-            current_context = self.planning_context()
+            current_server_id = self._read_local_server_id()
             planned_server_id = plan.get("server_id")
             if planned_server_id is not None and (
-                current_context.get("server_id") != planned_server_id
+                current_server_id != planned_server_id
             ):
                 raise PlanDriftError(
                     "The plan belongs to a different Zotero database instance"
                 )
+            self._validate_local_library_context(plan)
 
         base = {
             "plan_id": plan["plan_id"],
@@ -1612,6 +1689,39 @@ class ManageZotero:
             "verified": False,
         }
 
+    def _validate_local_library_context(self, plan: dict[str, object]) -> None:
+        planned_library = plan.get("library")
+        if planned_library is None:
+            if self.group is not None:
+                raise PlanDriftError(
+                    "The plan belongs to a different Zotero group library"
+                )
+            return
+        if (
+            not isinstance(planned_library, dict)
+            or planned_library.get("type") != "group"
+            or isinstance(planned_library.get("id"), bool)
+            or not isinstance(planned_library.get("id"), int)
+            or int(planned_library["id"]) < 1
+            or not str(planned_library.get("name") or "").strip()
+        ):
+            raise PlanIntegrityError("Zotero plan has a malformed group library")
+        try:
+            current_library = (
+                self._ensure_group_library()
+                if self.group is not None
+                else self._resolve_group(int(planned_library["id"]))
+            )
+        except ValueError as exc:
+            raise PlanDriftError(
+                "The plan belongs to a different Zotero group library"
+            ) from exc
+        if current_library != planned_library:
+            raise PlanDriftError(
+                "The plan belongs to a different Zotero group library"
+            )
+        self._group_library = current_library
+
     def _validate_local_apply_context(self, plan: dict[str, object]) -> str:
         if (
             plan.get("application_mode") == "manual_zotero_desktop"
@@ -1628,6 +1738,7 @@ class ManageZotero:
             raise PlanDriftError(
                 "The plan belongs to a different Zotero database instance"
             )
+        self._validate_local_library_context(plan)
         return current_server_id
 
     @staticmethod
@@ -2109,6 +2220,10 @@ def build_parser() -> argparse.ArgumentParser:
             default="default",
             help="OS credential-store profile for an opted-in Web API key",
         )
+        command_parser.add_argument(
+            "--group",
+            help="Optional Local API group ID or unambiguous group name",
+        )
 
     items_parser = subparsers.add_parser(
         "plan-items",
@@ -2259,6 +2374,7 @@ def main(argv: list[str] | None = None) -> int:
         with ManageZotero(
             backend=backend,
             web_profile=web_profile,
+            group=getattr(args, "group", None),
         ) as client:
             if args.command == "plan-items":
                 result = client.plan_items(

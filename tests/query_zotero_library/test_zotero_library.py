@@ -1010,6 +1010,321 @@ def test_cli_exposes_collections_and_optional_extract_query(zotero_module):
     assert extract_args.query is None
 
 
+def test_group_catalog_returns_groups_and_counts(zotero_module):
+    def handler(request: httpx.Request) -> httpx.Response:
+        assert request.method == "GET"
+        assert request.url.path == "/api/users/0/groups"
+        return httpx.Response(
+            200,
+            json=[
+                {
+                    "id": 6719350,
+                    "data": {
+                        "id": 6719350,
+                        "name": "Fajrin",
+                        "description": "PhD group",
+                    },
+                    "meta": {"numItems": 247},
+                },
+                {
+                    "id": 6721490,
+                    "data": {
+                        "id": 6721490,
+                        "name": "Business-Cycle-Accounting",
+                        "description": "",
+                    },
+                    "meta": {"numItems": 62},
+                },
+            ],
+        )
+
+    with zotero_module.LocalZotero(
+        transport=httpx.MockTransport(handler)
+    ) as client:
+        result = client.group_catalog()
+
+    assert result == {
+        "count": 2,
+        "groups": [
+            {
+                "id": 6721490,
+                "name": "Business-Cycle-Accounting",
+                "description": "",
+                "item_count": 62,
+            },
+            {
+                "id": 6719350,
+                "name": "Fajrin",
+                "description": "PhD group",
+                "item_count": 247,
+            },
+        ],
+    }
+
+
+def test_resolve_group_supports_id_and_name_and_rejects_ambiguous_or_missing(
+    zotero_module,
+):
+    groups = [
+        {"id": 6719350, "data": {"id": 6719350, "name": "Fajrin"}},
+        {"id": 6721490, "data": {"id": 6721490, "name": "Macro"}},
+        {"id": 6799999, "data": {"id": 6799999, "name": "macro"}},
+    ]
+
+    assert zotero_module.resolve_group(groups, "6719350") == {
+        "id": 6719350,
+        "name": "Fajrin",
+    }
+    assert zotero_module.resolve_group(groups, "fajrin") == {
+        "id": 6719350,
+        "name": "Fajrin",
+    }
+    assert zotero_module.resolve_group(groups, "6721490") == {
+        "id": 6721490,
+        "name": "Macro",
+    }
+
+    with pytest.raises(ValueError, match="ambiguous"):
+        zotero_module.resolve_group(groups, "Macro")
+
+    with pytest.raises(ValueError, match="not found"):
+        zotero_module.resolve_group(groups, "UnknownGroup")
+
+
+def test_group_collection_catalog_and_search_use_group_routes(zotero_module):
+    requests: list[httpx.Request] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        requests.append(request)
+        if request.url.path == "/api/users/0/groups":
+            return httpx.Response(
+                200,
+                json=[
+                    {
+                        "id": 6719350,
+                        "data": {"id": 6719350, "name": "Fajrin"},
+                        "meta": {"numItems": 247},
+                    }
+                ],
+            )
+        if request.url.path == "/api/groups/6719350/collections":
+            return httpx.Response(
+                200,
+                json=[
+                    {
+                        "key": "34BBLSKF",
+                        "data": {
+                            "name": "Panel-VAR",
+                            "parentCollection": False,
+                        },
+                        "meta": {"numItems": 12},
+                    }
+                ],
+            )
+        if request.url.path == (
+            "/api/groups/6719350/collections/34BBLSKF/items/top"
+        ):
+            return httpx.Response(
+                200,
+                json=[
+                    {
+                        "key": "9RBNG3UV",
+                        "data": {
+                            "itemType": "journalArticle",
+                            "title": (
+                                "Finance, globalisation, technology and "
+                                "inequality: Do nonlinearities matter?"
+                            ),
+                            "date": "2021",
+                            "creators": [
+                                {
+                                    "firstName": "Antonio Francesco",
+                                    "lastName": "Gravina",
+                                    "creatorType": "author",
+                                }
+                            ],
+                            "tags": [],
+                            "collections": ["34BBLSKF"],
+                        },
+                    }
+                ],
+                headers={"Total-Results": "1"},
+            )
+        if request.url.path == "/api/groups/6719350/items/9RBNG3UV/children":
+            return httpx.Response(
+                200,
+                json=[
+                    {
+                        "key": "JPJ72Q9N",
+                        "data": {
+                            "itemType": "attachment",
+                            "contentType": "application/pdf",
+                            "filename": "Gravina2021.pdf",
+                        },
+                    }
+                ],
+            )
+        if request.url.path == (
+            "/api/groups/6719350/items/JPJ72Q9N/file/view/url"
+        ):
+            return httpx.Response(
+                200,
+                text="file:///Users/researcher/Zotero/storage/JPJ72Q9N/Gravina2021.pdf",
+            )
+        raise AssertionError(f"Unexpected request: {request.url}")
+
+    with zotero_module.LocalZotero(
+        transport=httpx.MockTransport(handler)
+    ) as client:
+        catalog = client.collection_catalog(group="fajrin")
+        search_result = client.search(
+            "nonlinearities",
+            collection="Panel-VAR",
+            group="Fajrin",
+            limit=5,
+        )
+
+    assert catalog["library"] == {
+        "type": "group",
+        "id": 6719350,
+        "name": "Fajrin",
+    }
+    assert catalog["collections"][0]["key"] == "34BBLSKF"
+    assert search_result["library"] == {
+        "type": "group",
+        "id": 6719350,
+        "name": "Fajrin",
+    }
+    assert search_result["scope"] == {
+        "kind": "collection",
+        "name": "Panel-VAR",
+        "key": "34BBLSKF",
+        "group_id": 6719350,
+        "group_name": "Fajrin",
+    }
+    assert search_result["items"][0]["key"] == "9RBNG3UV"
+    assert search_result["items"][0]["attachments"][0]["path"].endswith(
+        "Gravina2021.pdf"
+    )
+
+
+def test_group_annotations_and_link_use_group_open_pdf_uri(
+    zotero_module,
+    monkeypatch,
+    capsys,
+):
+    assert zotero_module.build_open_pdf_uri(
+        "JPJ72Q9N",
+        page=5,
+        annotation_key="HLGHTKEY",
+        group_id=6719350,
+    ) == (
+        "zotero://open-pdf/groups/6719350/items/JPJ72Q9N"
+        "?page=5&annotation=HLGHTKEY"
+    )
+
+    opened: list[str] = []
+    zotero_module.open_zotero_uri(
+        "zotero://open-pdf/groups/6719350/items/JPJ72Q9N?page=5",
+        platform="darwin",
+        runner=lambda args, **kwargs: opened.append(args[1]),
+    )
+    assert opened == [
+        "zotero://open-pdf/groups/6719350/items/JPJ72Q9N?page=5"
+    ]
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/api/users/0/groups":
+            return httpx.Response(
+                200,
+                json=[
+                    {
+                        "id": 6719350,
+                        "data": {"id": 6719350, "name": "Fajrin"},
+                    }
+                ],
+            )
+        if request.url.path == "/api/groups/6719350/items/9RBNG3UV":
+            return httpx.Response(
+                200,
+                json={
+                    "key": "9RBNG3UV",
+                    "data": {
+                        "itemType": "journalArticle",
+                        "title": "Group Paper",
+                    },
+                },
+            )
+        if request.url.path == "/api/groups/6719350/items/9RBNG3UV/children":
+            return httpx.Response(
+                200,
+                json=[
+                    {
+                        "key": "JPJ72Q9N",
+                        "data": {
+                            "itemType": "attachment",
+                            "contentType": "application/pdf",
+                            "filename": "Gravina2021.pdf",
+                            "title": "PDF",
+                        },
+                    }
+                ],
+            )
+        if request.url.path == "/api/groups/6719350/items":
+            return httpx.Response(
+                200,
+                json=[
+                    {
+                        "key": "HLGHTKEY",
+                        "data": {
+                            "itemType": "annotation",
+                            "parentItem": "JPJ72Q9N",
+                            "annotationType": "highlight",
+                            "annotationText": "Nonlinear effect.",
+                            "annotationPosition": json.dumps(
+                                {"pageIndex": 2, "rects": [[1, 2, 3, 4]]}
+                            ),
+                        },
+                    }
+                ],
+                headers={"Total-Results": "1"},
+            )
+        raise AssertionError(f"Unexpected request: {request.url}")
+
+    with zotero_module.LocalZotero(
+        transport=httpx.MockTransport(handler)
+    ) as client:
+        annotations = client.notes_and_annotations("9RBNG3UV", group="Fajrin")
+
+    assert annotations["library"] == {
+        "type": "group",
+        "id": 6719350,
+        "name": "Fajrin",
+    }
+    assert annotations["attachments"][0]["annotations"][0]["open_uri"] == (
+        "zotero://open-pdf/groups/6719350/items/JPJ72Q9N"
+        "?page=3&annotation=HLGHTKEY"
+    )
+
+    monkeypatch.setattr(
+        zotero_module.LocalZotero,
+        "resolve_group",
+        lambda self, group: {"id": 6719350, "name": "Fajrin"},
+    )
+    assert (
+        zotero_module.main(
+            ["link", "JPJ72Q9N", "--group", "Fajrin", "--page", "3"]
+        )
+        == 0
+    )
+    link_out = json.loads(capsys.readouterr().out)
+    assert link_out == {
+        "uri": "zotero://open-pdf/groups/6719350/items/JPJ72Q9N?page=3",
+        "opened": False,
+        "library": {"type": "group", "id": 6719350, "name": "Fajrin"},
+    }
+
+
 def test_main_reports_local_api_connection_failure(
     zotero_module,
     monkeypatch,

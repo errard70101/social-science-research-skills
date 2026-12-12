@@ -134,12 +134,23 @@ def build_open_pdf_uri(
     *,
     page: int | None = None,
     annotation_key: str | None = None,
+    group_id: int | None = None,
 ) -> str:
-    """Build a zotero:// URI that opens a personal-library PDF in Zotero.
+    """Build a zotero:// URI that opens a personal or group PDF in Zotero.
 
     ``page`` is the one-based PDF page, not the printed journal page.
     """
     key = _normalize_item_key(attachment_key, label="Attachment key")
+    if group_id is None:
+        prefix = OPEN_PDF_URI_PREFIX
+    else:
+        if (
+            isinstance(group_id, bool)
+            or not isinstance(group_id, int)
+            or group_id < 1
+        ):
+            raise ValueError("Group ID must be a positive integer")
+        prefix = f"zotero://open-pdf/groups/{group_id}/items/"
     params: dict[str, object] = {}
     if page is not None:
         if isinstance(page, bool) or not isinstance(page, int) or page < 1:
@@ -151,7 +162,7 @@ def build_open_pdf_uri(
             label="Annotation key",
         )
     query = f"?{urlencode(params)}" if params else ""
-    return f"{OPEN_PDF_URI_PREFIX}{key}{query}"
+    return f"{prefix}{key}{query}"
 
 
 def open_zotero_uri(
@@ -162,7 +173,10 @@ def open_zotero_uri(
     startfile=None,
 ) -> None:
     """Ask the operating system to hand a zotero://open-pdf URI to Zotero."""
-    if not uri.startswith(OPEN_PDF_URI_PREFIX):
+    if not (
+        uri.startswith(OPEN_PDF_URI_PREFIX)
+        or re.match(r"^zotero://open-pdf/groups/[1-9]\d*/items/", uri)
+    ):
         raise ValueError("Only zotero://open-pdf URIs can be opened")
     platform = platform or sys.platform
     if platform.startswith("win"):
@@ -286,6 +300,56 @@ def resolve_collection_key(
     if COLLECTION_KEY_PATTERN.fullmatch(requested):
         raise ValueError(f"Zotero collection key was not found: {requested}")
     raise ValueError(f"Zotero collection was not found: {requested}")
+
+
+def _group_summary(group: dict[str, object]) -> dict[str, object]:
+    data = group.get("data")
+    if not isinstance(data, dict):
+        data = {}
+    raw_id = group.get("id", data.get("id"))
+    if isinstance(raw_id, bool) or not isinstance(raw_id, int) or raw_id < 1:
+        raise ValueError("Zotero group record is missing a positive integer ID")
+    name = str(data.get("name") or "").strip()
+    if not name:
+        raise ValueError(f"Zotero group {raw_id} has no name")
+    description = str(data.get("description") or "").strip()
+    meta = group.get("meta")
+    item_count = meta.get("numItems") if isinstance(meta, dict) else None
+    return {
+        "id": raw_id,
+        "name": name,
+        "description": description,
+        "item_count": item_count,
+    }
+
+
+def resolve_group(
+    groups: list[dict[str, object]],
+    requested: str | int,
+) -> dict[str, object]:
+    """Resolve a Zotero group by numeric group ID or unambiguous name."""
+    raw = str(requested).strip()
+    if not raw:
+        raise ValueError("Group identifier cannot be empty")
+    summaries = [_group_summary(group) for group in groups]
+    if raw.isdecimal():
+        target_id = int(raw)
+        for summary in summaries:
+            if summary["id"] == target_id:
+                return {"id": summary["id"], "name": summary["name"]}
+    matched = [
+        summary
+        for summary in summaries
+        if str(summary["name"]).casefold() == raw.casefold()
+    ]
+    if len(matched) == 1:
+        return {"id": matched[0]["id"], "name": matched[0]["name"]}
+    if len(matched) > 1:
+        ids = ", ".join(str(item["id"]) for item in matched)
+        raise ValueError(
+            f"Zotero group name is ambiguous: {raw}. Use group ID: {ids}"
+        )
+    raise ValueError(f"Zotero group was not found: {raw}")
 
 
 def _creator_name(creator: dict[str, object]) -> str:
@@ -511,14 +575,55 @@ class LocalZotero:
             "schema_version": response.headers.get("Zotero-Schema-Version"),
         }
 
-    def collections(self) -> list[dict[str, object]]:
-        payload = self._get_json("users/0/collections")
+    def groups(self) -> list[dict[str, object]]:
+        payload = self._get_json("users/0/groups")
+        if not isinstance(payload, list):
+            raise ZoteroError("Zotero Local API returned malformed groups")
+        return [item for item in payload if isinstance(item, dict)]
+
+    def group_catalog(self) -> dict[str, object]:
+        summaries = [_group_summary(group) for group in self.groups()]
+        summaries.sort(
+            key=lambda item: (str(item["name"]).casefold(), int(item["id"]))
+        )
+        return {"count": len(summaries), "groups": summaries}
+
+    def resolve_group(self, requested: str | int) -> dict[str, object]:
+        return resolve_group(self.groups(), requested)
+
+    def _resolve_library_context(
+        self,
+        group: str | int | None = None,
+    ) -> tuple[str, dict[str, object] | None]:
+        if group is None:
+            return "users/0", None
+        resolved = self.resolve_group(group)
+        group_id = int(resolved["id"])
+        return f"groups/{group_id}", {
+            "type": "group",
+            "id": group_id,
+            "name": str(resolved["name"]),
+        }
+
+    def collections(
+        self,
+        *,
+        group: str | int | None = None,
+        _prefix: str | None = None,
+    ) -> list[dict[str, object]]:
+        prefix = _prefix or self._resolve_library_context(group)[0]
+        payload = self._get_json(f"{prefix}/collections")
         if not isinstance(payload, list):
             raise ZoteroError("Zotero Local API returned malformed collections")
         return [item for item in payload if isinstance(item, dict)]
 
-    def collection_catalog(self) -> dict[str, object]:
-        collections = self.collections()
+    def collection_catalog(
+        self,
+        *,
+        group: str | int | None = None,
+    ) -> dict[str, object]:
+        prefix, library = self._resolve_library_context(group)
+        collections = self.collections(_prefix=prefix)
         paths = build_collection_paths(collections)
         summaries: list[dict[str, object]] = []
         for collection in collections:
@@ -534,13 +639,20 @@ class LocalZotero:
                 }
             )
         summaries.sort(key=lambda item: str(item["path"]).casefold())
-        return {"count": len(summaries), "collections": summaries}
+        result: dict[str, object] = {
+            "count": len(summaries),
+            "collections": summaries,
+        }
+        if library is not None:
+            result["library"] = library
+        return result
 
     def search(
         self,
         query: str,
         *,
         collection: str | None = None,
+        group: str | int | None = None,
         limit: int = 10,
     ) -> dict[str, object]:
         query = query.strip()
@@ -551,19 +663,30 @@ class LocalZotero:
                 f"Search limit must be between 1 and {MAX_SEARCH_RESULTS}"
             )
 
+        prefix, library = self._resolve_library_context(group)
         if collection:
-            collections = self.collections()
+            collections = self.collections(_prefix=prefix)
             collection_key = resolve_collection_key(collections, collection)
             collection_paths = build_collection_paths(collections)
-            endpoint = f"users/0/collections/{collection_key}/items/top"
+            endpoint = f"{prefix}/collections/{collection_key}/items/top"
             scope: dict[str, object] = {
                 "kind": "collection",
                 "name": collection_paths[collection_key],
                 "key": collection_key,
             }
+            if library is not None:
+                scope["group_id"] = library["id"]
+                scope["group_name"] = library["name"]
         else:
-            endpoint = "users/0/items/top"
-            scope = {"kind": "library"}
+            endpoint = f"{prefix}/items/top"
+            if library is not None:
+                scope = {
+                    "kind": "group",
+                    "group_id": library["id"],
+                    "group_name": library["name"],
+                }
+            else:
+                scope = {"kind": "library"}
 
         response = self._get(
             endpoint,
@@ -578,7 +701,7 @@ class LocalZotero:
             raise ZoteroError("Zotero Local API returned malformed search results")
 
         items = [
-            self._format_item(item)
+            self._format_item(item, prefix=prefix)
             for item in payload
             if isinstance(item, dict)
         ]
@@ -586,7 +709,7 @@ class LocalZotero:
         total_results = (
             int(total_header) if total_header.isdecimal() else len(items)
         )
-        return {
+        result: dict[str, object] = {
             "query": query,
             "scope": scope,
             "count": len(items),
@@ -594,8 +717,16 @@ class LocalZotero:
             "truncated": total_results > len(items),
             "items": items,
         }
+        if library is not None:
+            result["library"] = library
+        return result
 
-    def _format_item(self, item: dict[str, object]) -> dict[str, object]:
+    def _format_item(
+        self,
+        item: dict[str, object],
+        *,
+        prefix: str = "users/0",
+    ) -> dict[str, object]:
         data = item.get("data")
         if not isinstance(data, dict):
             raise ZoteroError("Zotero item has malformed data")
@@ -606,7 +737,7 @@ class LocalZotero:
         if _is_pdf_attachment(data):
             raw_attachments = [item]
         else:
-            children = self._get_json(f"users/0/items/{key}/children")
+            children = self._get_json(f"{prefix}/items/{key}/children")
             if not isinstance(children, list):
                 raise ZoteroError(f"Zotero item {key} has malformed children")
             raw_attachments = [
@@ -631,18 +762,25 @@ class LocalZotero:
             "tags": _tags(data),
             "collections": data.get("collections") or [],
             "attachments": [
-                self._resolve_attachment(attachment)
+                self._resolve_attachment(attachment, prefix=prefix)
                 for attachment in raw_attachments
             ],
         }
 
-    def notes_and_annotations(self, item_key: str) -> dict[str, object]:
+    def notes_and_annotations(
+        self,
+        item_key: str,
+        *,
+        group: str | int | None = None,
+    ) -> dict[str, object]:
         """Return child notes and PDF annotations for one Zotero item."""
         normalized_key = item_key.strip().upper()
         if not ITEM_KEY_PATTERN.fullmatch(normalized_key):
             raise ValueError("Zotero item key must be eight valid characters")
 
-        item = self._get_json(f"users/0/items/{normalized_key}")
+        prefix, library = self._resolve_library_context(group)
+        group_id = int(library["id"]) if library is not None else None
+        item = self._get_json(f"{prefix}/items/{normalized_key}")
         if not isinstance(item, dict):
             raise ZoteroError(f"Zotero item {normalized_key} is malformed")
         data = item.get("data")
@@ -654,7 +792,7 @@ class LocalZotero:
             attachments = [item]
         else:
             raw_children = self._get_json(
-                f"users/0/items/{normalized_key}/children"
+                f"{prefix}/items/{normalized_key}/children"
             )
             if not isinstance(raw_children, list):
                 raise ZoteroError(
@@ -683,7 +821,7 @@ class LocalZotero:
         }
         annotations = (
             self._get_all_json(
-                "users/0/items",
+                f"{prefix}/items",
                 params={"itemType": "annotation"},
             )
             if attachment_keys
@@ -710,7 +848,11 @@ class LocalZotero:
             key = str(attachment.get("key") or "")
             attachment_annotations = annotations_by_attachment.get(key, [])
             for annotation in attachment_annotations:
-                annotation["open_uri"] = _annotation_open_uri(key, annotation)
+                annotation["open_uri"] = _annotation_open_uri(
+                    key,
+                    annotation,
+                    group_id=group_id,
+                )
             attachment_annotations.sort(
                 key=lambda value: (
                     str(value["sort_index"]),
@@ -726,7 +868,7 @@ class LocalZotero:
                 }
             )
 
-        return {
+        result: dict[str, object] = {
             "item": {
                 "key": normalized_key,
                 "item_type": data.get("itemType"),
@@ -740,6 +882,9 @@ class LocalZotero:
             "notes": notes,
             "attachments": formatted_attachments,
         }
+        if library is not None:
+            result["library"] = library
+        return result
 
     @staticmethod
     def _format_note(item: dict[str, object]) -> dict[str, object]:
@@ -774,6 +919,8 @@ class LocalZotero:
     def _resolve_attachment(
         self,
         attachment: dict[str, object],
+        *,
+        prefix: str = "users/0",
     ) -> dict[str, object]:
         data = attachment.get("data")
         if not isinstance(data, dict):
@@ -789,7 +936,7 @@ class LocalZotero:
         }
 
         try:
-            response = self._get(f"users/0/items/{key}/file/view/url")
+            response = self._get(f"{prefix}/items/{key}/file/view/url")
         except httpx.HTTPStatusError as exc:
             if exc.response.status_code in {404, 410}:
                 result["error"] = "Local PDF is not available on this computer"
@@ -816,6 +963,8 @@ class LocalZotero:
 def _annotation_open_uri(
     attachment_key: str,
     annotation: dict[str, object],
+    *,
+    group_id: int | None = None,
 ) -> str | None:
     pdf_page = annotation.get("pdf_page")
     try:
@@ -823,6 +972,7 @@ def _annotation_open_uri(
             attachment_key,
             page=pdf_page if isinstance(pdf_page, int) else None,
             annotation_key=str(annotation.get("key") or ""),
+            group_id=group_id,
         )
     except ValueError:
         return None
@@ -1016,8 +1166,16 @@ def build_parser() -> argparse.ArgumentParser:
 
     subparsers.add_parser("check", help="Check Zotero Local API availability")
     subparsers.add_parser(
+        "groups",
+        help="List accessible Zotero group libraries, IDs, and item counts",
+    )
+    collections_parser = subparsers.add_parser(
         "collections",
-        help="List personal-library collection paths, keys, and item counts",
+        help="List collection paths, keys, and item counts",
+    )
+    collections_parser.add_argument(
+        "--group",
+        help="Optional group ID or unambiguous group name",
     )
     annotations_parser = subparsers.add_parser(
         "annotations",
@@ -1027,6 +1185,10 @@ def build_parser() -> argparse.ArgumentParser:
         "item_key",
         help="Eight-character Zotero bibliographic item or PDF attachment key",
     )
+    annotations_parser.add_argument(
+        "--group",
+        help="Optional group ID or unambiguous group name",
+    )
 
     link_parser = subparsers.add_parser(
         "link",
@@ -1035,6 +1197,10 @@ def build_parser() -> argparse.ArgumentParser:
     link_parser.add_argument(
         "attachment_key",
         help="Eight-character Zotero PDF attachment key",
+    )
+    link_parser.add_argument(
+        "--group",
+        help="Optional group ID or unambiguous group name",
     )
     link_parser.add_argument(
         "--page",
@@ -1059,6 +1225,10 @@ def build_parser() -> argparse.ArgumentParser:
     search_parser.add_argument(
         "--collection",
         help="Optional collection key, nested path, or unambiguous name",
+    )
+    search_parser.add_argument(
+        "--group",
+        help="Optional group ID or unambiguous group name",
     )
     search_parser.add_argument(
         "--limit",
@@ -1105,14 +1275,28 @@ def main(argv: list[str] | None = None) -> int:
 
     try:
         if args.command == "link":
+            group_info: dict[str, object] | None = None
+            group_id: int | None = None
+            if args.group is not None:
+                with LocalZotero() as client:
+                    resolved = client.resolve_group(args.group)
+                group_id = int(resolved["id"])
+                group_info = {
+                    "type": "group",
+                    "id": group_id,
+                    "name": str(resolved["name"]),
+                }
             uri = build_open_pdf_uri(
                 args.attachment_key,
                 page=args.page,
                 annotation_key=args.annotation,
+                group_id=group_id,
             )
             if args.open:
                 open_zotero_uri(uri)
-            result = {"uri": uri, "opened": args.open}
+            result: dict[str, object] = {"uri": uri, "opened": args.open}
+            if group_info is not None:
+                result["library"] = group_info
         elif args.command == "extract":
             result = extract_pdf(
                 args.path,
@@ -1124,14 +1308,20 @@ def main(argv: list[str] | None = None) -> int:
             with LocalZotero() as client:
                 if args.command == "check":
                     result = client.check()
+                elif args.command == "groups":
+                    result = client.group_catalog()
                 elif args.command == "collections":
-                    result = client.collection_catalog()
+                    result = client.collection_catalog(group=args.group)
                 elif args.command == "annotations":
-                    result = client.notes_and_annotations(args.item_key)
+                    result = client.notes_and_annotations(
+                        args.item_key,
+                        group=args.group,
+                    )
                 else:
                     result = client.search(
                         args.query,
                         collection=args.collection,
+                        group=args.group,
                         limit=args.limit,
                     )
     except (httpx.ConnectError, httpx.ConnectTimeout):

@@ -1,6 +1,6 @@
 ---
 name: annotate-zotero-pdf
-description: "Create Zotero-native PDF highlights and underlines from exact passages through the official Local API. Use when the user wants to mark text in PDFs already attached to their personal Zotero library, optionally adding a comment, color, and tags. Plans up to 50 annotations as one reviewable batch, requires one exact batch approval rather than per-annotation confirmation, rechecks PDF geometry and library state, and verifies every created annotation."
+description: "Create Zotero-native PDF highlights and underlines from exact passages through the official Local API. Use when the user wants to mark text in PDFs already attached to their personal or group Zotero library, optionally adding a comment, color, and tags. Plans up to 50 annotations as one reviewable batch, requires one exact batch approval rather than per-annotation confirmation, rechecks PDF geometry and library state, and verifies every created annotation."
 metadata:
   requires: [manage-zotero-library, zotero-read]
 ---
@@ -8,7 +8,8 @@ metadata:
 # Annotate Zotero PDF
 
 Create native Zotero highlights and underlines in PDFs that are already stored
-in the user's personal library. Treat one reviewed manifest of at most 50 marks
+in the user's personal or group library (pass `--group <id_or_name>` when
+planning for a group library). Treat one reviewed manifest of at most 50 marks
 as one operation: present one batch plan ID and never request approval for each
 annotation separately.
 
@@ -22,14 +23,15 @@ Supported in the first version:
 - underlines;
 - an optional annotation comment;
 - zero or more annotation tags;
-- multiple marks across multiple existing PDF attachments in one batch.
+- multiple marks across multiple existing PDF attachments in one batch;
+- personal library by default, or a Local API group library via `--group`.
 
 Not supported:
 
 - importing PDFs or creating attachments;
 - free-text, image, ink, or area annotations;
 - editing or deleting existing annotations;
-- group libraries or the Zotero Web API;
+- the Zotero Web API;
 - OCR or approximate/fuzzy passage matching.
 
 Use the installed `zotero-read` provider to find the exact bibliographic item
