@@ -9,7 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 - **`obsidian-notes`** writes agent notes into the user's Obsidian vault on
-  macOS and Windows, following a user-editable note policy stored in the vault,
+  macOS, Linux, and Windows, following a user-editable note policy stored in the vault,
   instead of saving Markdown files in the working repository.
 
 ## [0.4.0] - 2026-07-29

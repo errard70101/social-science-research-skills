@@ -1,6 +1,6 @@
 ---
 name: obsidian-notes
-description: Write notes into the user's Obsidian vault instead of saving Markdown files in the working repository. Use whenever you are about to record something worth keeping outside the code, such as meeting notes, research or analysis findings, debugging lessons, reading notes, decisions, or a write-up the user asks you to "note down", "記下來", or "寫成筆記". Finds the vault on macOS or Windows, follows the note policy stored in the vault to choose note type, folder, template, and whether to confirm first, then creates a new note and reports its path. Not for repository documentation such as README, docs/, or CHANGELOG.
+description: Write notes into the user's Obsidian vault instead of saving Markdown files in the working repository. Use whenever you are about to record something worth keeping outside the code, such as meeting notes, research or analysis findings, debugging lessons, reading notes, decisions, or a write-up the user asks you to "note down", "記下來", or "寫成筆記". Finds the vault on macOS, Linux, or Windows, follows the note policy stored in the vault to choose note type, folder, template, and whether to confirm first, then creates a new note and reports its path. Not for repository documentation such as README, docs/, or CHANGELOG.
 metadata:
   capabilities: [note-taking]
 ---
@@ -68,7 +68,7 @@ Before running a bundled script, locate this skill directory and assign its abso
    - Never write secrets, credentials, tokens, student names, grades, or other
      personal data about third parties. The vault is synced through git and may
      be committed automatically within minutes.
-6. **Name the file safely for both macOS and Windows.**
+6. **Name the file safely for macOS, Linux, and Windows.**
    - Base the name on the note title.
    - Remove `\ / : * ? " < > |` and also `# ^ [ ]`, which break Obsidian links.
    - Remove trailing spaces and periods.

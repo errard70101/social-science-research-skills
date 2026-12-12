@@ -18,12 +18,24 @@ creating symlinks needs Developer Mode or an elevated shell; without it, omit
 ## 2. Let the skill find the vault
 
 The skill looks for a vault named `obsidian-vault` in Obsidian's registry, so
-usually nothing is needed. Set one of these only when that fails:
+usually nothing is needed. The registry is read from
+`~/Library/Application Support/obsidian/obsidian.json` on macOS, from
+`${XDG_CONFIG_HOME:-~/.config}/obsidian/obsidian.json` on Linux, or from
+`~/.var/app/md.obsidian.Obsidian/config/obsidian/obsidian.json` for the Linux
+Flatpak. Set one of these only when that fails:
 
 - `OBSIDIAN_VAULT`: the vault's absolute path. Overrides everything else.
 - `OBSIDIAN_VAULT_NAME`: the vault folder's name, if it is not `obsidian-vault`.
 
 macOS (add to `~/.zshenv`, which every shell reads, not only interactive ones):
+
+```bash
+export OBSIDIAN_VAULT="$HOME/Documents/GitHub/obsidian-vault"
+```
+
+Linux (add to the file your login shell reads: `~/.bash_profile` or
+`~/.profile` for bash, `~/.zshenv` for zsh; then log out and back in, or open a
+new login shell):
 
 ```bash
 export OBSIDIAN_VAULT="$HOME/Documents/GitHub/obsidian-vault"
