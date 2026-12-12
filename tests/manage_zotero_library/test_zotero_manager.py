@@ -1725,6 +1725,83 @@ def test_system_store_rejects_plaintext_or_unknown_backend(
         store.set("SERVER-ONE", "MUST-NOT-BE-STORED")
 
 
+def _fake_chainer(manager_module, monkeypatch, member_modules):
+    members = []
+    for module in member_modules:
+        member_class = type("Member", (), {"priority": 5})
+        member_class.__module__ = module
+        members.append(member_class())
+
+    class ChainerBackend:
+        priority = 10
+        backends = members
+
+        def __init__(self):
+            self.values: dict[tuple[str, str], str] = {}
+
+        def get_password(self, service: str, username: str) -> str | None:
+            return self.values.get((service, username))
+
+        def set_password(
+            self,
+            service: str,
+            username: str,
+            password: str,
+        ) -> None:
+            self.values[(service, username)] = password
+
+        def delete_password(self, service: str, username: str) -> None:
+            del self.values[(service, username)]
+
+    ChainerBackend.__module__ = "keyring.backends.chainer"
+    backend = ChainerBackend()
+
+    class FakeKeyring:
+        @staticmethod
+        def get_keyring():
+            return backend
+
+    monkeypatch.setattr(manager_module, "keyring", FakeKeyring)
+    return manager_module.SystemCredentialStore()
+
+
+def test_system_store_accepts_chainer_of_secure_linux_backends(
+    manager_module,
+    monkeypatch,
+):
+    store = _fake_chainer(
+        manager_module,
+        monkeypatch,
+        ["keyring.backends.SecretService", "keyring.backends.libsecret"],
+    )
+
+    store.set("SERVER-ONE", "REMEMBERED-SECRET")
+
+    assert store.get("SERVER-ONE") == "REMEMBERED-SECRET"
+    assert store.delete("SERVER-ONE") is True
+
+
+@pytest.mark.parametrize(
+    "member_modules",
+    [
+        ["keyring.backends.SecretService", "keyrings.alt.file"],
+        [],
+    ],
+)
+def test_system_store_rejects_chainer_with_insecure_or_no_backends(
+    manager_module,
+    monkeypatch,
+    member_modules,
+):
+    store = _fake_chainer(manager_module, monkeypatch, member_modules)
+
+    with pytest.raises(
+        manager_module.CredentialStoreUnavailable,
+        match="not a recognized secure",
+    ):
+        store.set("SERVER-ONE", "MUST-NOT-BE-STORED")
+
+
 def test_write_json_exclusive_does_not_overwrite_existing_file(
     manager_module,
     tmp_path,

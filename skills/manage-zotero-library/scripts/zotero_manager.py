@@ -98,18 +98,39 @@ class SystemCredentialStore:
             )
         try:
             backend = keyring.get_keyring()
-            module = backend.__class__.__module__.casefold()
-            priority = float(getattr(backend, "priority", 0))
+            secure = SystemCredentialStore._is_secure_backend(backend)
         except (KeyringError, TypeError, ValueError) as exc:
             raise CredentialStoreUnavailable(
                 "The operating-system credential store is unavailable"
             ) from exc
-        if module not in SECURE_KEYRING_MODULES or priority <= 0:
+        if not secure:
             raise CredentialStoreUnavailable(
                 "The selected keyring backend is not a recognized secure "
                 "operating-system credential store"
             )
         return backend
+
+    @staticmethod
+    def _is_secure_backend(backend: object) -> bool:
+        """Accept a recognized OS store, or a chain made only of them.
+
+        When several OS stores are viable (for example Secret Service and
+        libsecret on Linux), keyring selects its ChainerBackend, which reads
+        from and writes to each chained backend. Accept it only when every
+        chained backend is itself a recognized secure store.
+        """
+        module = backend.__class__.__module__.casefold()
+        if float(getattr(backend, "priority", 0)) <= 0:
+            return False
+        if module == "keyring.backends.chainer":
+            chained = list(getattr(backend, "backends", None) or [])
+            return bool(chained) and all(
+                backend_item.__class__.__module__.casefold()
+                in SECURE_KEYRING_MODULES
+                and float(getattr(backend_item, "priority", 0)) > 0
+                for backend_item in chained
+            )
+        return module in SECURE_KEYRING_MODULES
 
     def get(self, server_id: str) -> str | None:
         backend = self._backend()
